@@ -57,9 +57,6 @@ VFAT options (advanced):
   VFAT_SECTOR_SIZE                  default: from JSON
 Configuration:
   BOARDS_JSON                       default: scripts/boards_config.json
-  QCOM_PTOOL_URL                    override qcom-ptool URL (default: from JSON)
-  QCOM_PTOOL_SHA256                 SHA256 of the qcom-ptool tarball (default: from JSON);
-                                    must be updated together with QCOM_PTOOL_URL
   QCOM_DTB_METADATA_URL             override qcom-dtb-metadata URL (default: from JSON)
 Outputs:
    \$ARTIFACTDIR/\${KIWI_PROFILE_SLUG:+\$KIWI_PROFILE_SLUG-}flash_<board>_ufs/
@@ -118,15 +115,6 @@ load_json_defaults() {
         # Load from JSON only if environment variable is not already set
         # Override hierarchy: ENV > JSON (NO hardcoded fallbacks)
         # If a value is missing from both ENV and JSON, the script will fail with a clear error
-        if [[ -z "${QCOM_PTOOL_URL:-}" ]]; then
-                QCOM_PTOOL_URL="$(jq -r '.defaults.qcom_ptool_url // empty' "$json_file")"
-                [[ -n "$QCOM_PTOOL_URL" ]] || { echo "ERROR: qcom_ptool_url not defined in JSON defaults and not set in environment" >&2; exit 3; }
-        fi
-
-        if [[ -z "${QCOM_PTOOL_SHA256:-}" ]]; then
-                QCOM_PTOOL_SHA256="$(jq -r '.defaults.qcom_ptool_sha256 // empty' "$json_file")"
-        fi
-
         if [[ -z "${QCOM_DTB_METADATA_URL:-}" ]]; then
                 QCOM_DTB_METADATA_URL="$(jq -r '.defaults.qcom_dtb_metadata_url // empty' "$json_file")"
                 [[ -n "$QCOM_DTB_METADATA_URL" ]] || { echo "ERROR: qcom_dtb_metadata_url not defined in JSON defaults and not set in environment" >&2; exit 3; }
@@ -158,8 +146,6 @@ load_json_defaults() {
         fi
 
         dbg "Configuration loaded:"
-        dbg "  QCOM_PTOOL_URL=$QCOM_PTOOL_URL"
-        dbg "  QCOM_PTOOL_SHA256=${QCOM_PTOOL_SHA256:-<none>}"
         dbg "  QCOM_DTB_METADATA_URL=$QCOM_DTB_METADATA_URL"
         dbg "  QCOM_DTB_METADATA_COMMIT=$QCOM_DTB_METADATA_COMMIT"
         dbg "  VFAT_MIN_KIB=$VFAT_MIN_KIB"
@@ -170,9 +156,6 @@ load_json_defaults() {
 
 load_json_defaults "$BOARDS_JSON"
 
-# Name the cached tarball after its URL, so pointing QCOM_PTOOL_URL at another
-# revision downloads that revision instead of reusing the old tarball.
-QCOM_PTOOL_TARBALL="$DOWNLOADDIR/qcom-ptool-$(printf '%s' "$QCOM_PTOOL_URL" | sha256sum | cut -c1-16).tar.gz"
 
 # Normalize boolean flags
 for _b in VERBOSE ALLOW_MISSING_SHA USE_FIT_IMAGE KVM_CONFIG; do
@@ -369,23 +352,6 @@ unpack_zip_smart() {
                 shopt -s dotglob nullglob; mv "$tmpdir"/* "$destdir"/ 2>/dev/null || true; shopt -u dotglob nullglob
         fi
         rm -rf "$tmpdir"
-}
-
-ensure_qcom_ptool() {
-        local dest="$DOWNLOADDIR/qcom-ptool"
-        local sha_file="$dest/.ptool.sha256"
-        mkdir -p "$dest"
-        local cur_sha
-        cur_sha="$(sha256sum "$QCOM_PTOOL_TARBALL" | awk '{print $1}')"
-        if [[ -f "$sha_file" ]] && [[ "$(cat "$sha_file")" == "$cur_sha" ]] && [[ -f "$dest/qcom_ptool/gen_partition.py" ]]; then
-                echo "$dest" # cache valid, reuse
-                return 0
-        fi
-        rm -rf "$dest"; mkdir -p "$dest"
-        tar -xzf "$QCOM_PTOOL_TARBALL" --strip-components=1 -C "$dest"
-        [[ -f "$dest/qcom_ptool/gen_partition.py" ]] || { echo "qcom-ptool unpack failed (gen_partition.py missing)" >&2; exit 3; }
-        echo "$cur_sha" > "$sha_file"
-        echo "$dest"  # ONLY return value on stdout
 }
 
 ensure_qcom_dtb_metadata() {
@@ -629,55 +595,6 @@ extract_kernel_from_ext4_image() {
         return 1
 }
 
-# Generate ptool outputs for a platform using gen_partition.py -m partition map.
-# This matches the approach used by qcom-deb-images/scripts/gen-ptool.sh.
-generate_ptool_from_platform() {
-        local platform_dir="$1" qcom_ptool="$2"
-        local esp_basename="${3:-}" rootfs_basename="${4:-}" dtb_basename="${5:-}"
-        local conf="${qcom_ptool}/platforms/${platform_dir}/partitions.conf"
-        local contents="${qcom_ptool}/platforms/${platform_dir}/contents.xml.in"
-        log_debug "conf=$conf"
-        log_debug "contents=$contents"
-        [[ -f "$conf" ]] || { echo "Missing partitions.conf: $conf" >&2; exit 4; }
-
-        mkdir -p "${BUILD_DIR}/ptool/${platform_dir}"
-        pushd "${BUILD_DIR}/ptool/${platform_dir}" >/dev/null
-
-        [[ -n "$dtb_basename" ]] && dtb_basename="$(basename "$dtb_basename")"
-
-        # Extract disk type from partitions.conf --disk line
-        local disk_type
-        disk_type="$(sed -n 's/.*--type=\([^ ]*\).*/\1/p' "$conf" | head -n1)"
-        [[ -n "$disk_type" ]] || { echo "Could not parse disk type from: $conf" >&2; exit 5; }
-
-        local esp_ref="" rootfs_ref=""
-        case "$disk_type" in
-                emmc|nvme) esp_ref="../disk-sdcard.img1"; rootfs_ref="../disk-sdcard.img2" ;;
-                ufs)       esp_ref="../disk-ufs.img1";    rootfs_ref="../disk-ufs.img2" ;;
-                *) echo "Unsupported disk type: $disk_type (platform: $platform_dir)" >&2; exit 6 ;;
-        esac
-        [[ -n "$esp_basename"    ]] && esp_ref="$esp_basename"
-        [[ -n "$rootfs_basename" ]] && rootfs_ref="$rootfs_basename"
-
-        echo "$disk_type" > disk_type
-        dbg "[ptool:$platform_dir] disk_type=$disk_type esp_ref=$esp_ref rootfs_ref=$rootfs_ref"
-
-        local partition_map=""
-        [[ -n "$dtb_basename" ]] && partition_map="${partition_map:+${partition_map},}dtb_a=${dtb_basename},dtb_b=${dtb_basename}"
-        [[ -n "$esp_ref"      ]] && partition_map="${partition_map:+${partition_map},}efi=${esp_ref}"
-        [[ -n "$rootfs_ref"   ]] && partition_map="${partition_map:+${partition_map},}rootfs=${rootfs_ref}"
-
-        dbg "[ptool:$platform_dir] partition_map=${partition_map:-<empty>}"
-
-        python3 "${qcom_ptool}/qcom_ptool/gen_partition.py" -i "$conf" -o partitions.xml \
-                ${partition_map:+-m "$partition_map"}
-        [[ -e "$contents" ]] && python3 "${qcom_ptool}/qcom_ptool/gen_contents.py" \
-                -p partitions.xml -t "$contents" -o contents.xml
-        PYTHONPATH="${qcom_ptool}" python3 -m qcom_ptool.ptool -x partitions.xml
-
-        popd >/dev/null
-}
-
 # Build targets file from --target-boards (all or CSV)
 build_targets_set() {
         local targets_file="$1"; rm -f "$targets_file"; mkdir -p "$(dirname "$targets_file")"
@@ -742,8 +659,6 @@ else
         exit 11
 fi
 
-fetch_verified "$QCOM_PTOOL_URL" "$QCOM_PTOOL_TARBALL" "${QCOM_PTOOL_SHA256:-}"
-QCOM_PTOOL_DIR="$(ensure_qcom_ptool)"
 
 for ((i=0; i<BOARD_COUNT; i++)); do
         name="${BOARD_NAME[i]}"
@@ -962,46 +877,32 @@ for ((i=0; i<BOARD_COUNT; i++)); do
         [[ -n "$ESP_VFAT"    ]] && esp_base="$(basename "$ESP_VFAT")"
         [[ -n "$ROOTFS_EXT4" ]] && rootfs_base="$(basename "$ROOTFS_EXT4")"
 
-        mkdir -p "${BUILD_DIR}/ptool/${platform}"
-        # Stage dtb.bin for ptool only when FIT image is available;
-        # in single-DTB fallback mode dtb.bin is written directly into flash_dir later.
         dtb_filename=""
         if [[ -n "$DTB_BIN_SRC" ]]; then
-            cp --preserve=mode,timestamps -v "$DTB_BIN_SRC" "${BUILD_DIR}/ptool/${platform}/dtb.bin"
             dtb_filename="dtb.bin"
         fi
 
-        dbg "  -> Platform build"
-        dbg "     platform                  : $platform"
-        dbg "     dtb_filename              : ${dtb_filename:-<single-dtb-fallback>}"
-        dbg "     ESP_VFAT                  : ${ESP_VFAT:-<none>}"
-        dbg "     esp_base                  : ${esp_base:-<none>}"
-        dbg "     ROOTFS_EXT4               : ${ROOTFS_EXT4:-<none>}"
-        dbg "     rootfs_base               : ${rootfs_base:-<none>}"
-        dbg "     QCOM_PTOOL_DIR            : ${QCOM_PTOOL_DIR:-<none>}"
+        layout_args=(
+            --config "$BOARDS_JSON"
+            --board "$name"
+            --download-dir "$DOWNLOADDIR"
+            --build-dir "$BUILD_DIR"
+            --artifact-dir "$ARTIFACTDIR"
+            --flash-prefix "$FLASH_DIR_PREFIX"
+            --esp "$esp_base"
+            --rootfs "$rootfs_base"
+            --dtb "$dtb_filename"
+        )
+        [[ "$ALLOW_MISSING_SHA" == "true" ]] && layout_args+=(--allow-missing-sha)
+        [[ "$VERBOSE" == "true" ]] && layout_args+=(--verbose)
 
-        # Generate ptool layout ONCE per platform
-        generate_ptool_from_platform \
-            "$platform" \
-            "$QCOM_PTOOL_DIR" \
-            "$esp_base" \
-            "$rootfs_base" \
-            "$dtb_filename"
+        layout_result="$(python3 "$SCRIPT_DIR/gen_ptool.py" "${layout_args[@]}")"
+        IFS='|' read -r disk_type flash_dir <<< "$layout_result"
+        [[ -n "$disk_type" && -n "$flash_dir" && -d "$flash_dir" ]] || {
+            echo "ERROR: Invalid flash layout result for $name: ${layout_result:-<empty>}" >&2
+            exit 5
+        }
 
-        disk_type="$(cat "${BUILD_DIR}/ptool/${platform}/disk_type")"
-        flash_dir="${ARTIFACTDIR}/${FLASH_DIR_PREFIX}flash_${name}_${disk_type}"
-        rm -rf "$flash_dir"
-        mkdir -p "$flash_dir"
-
-        cp -a "${BUILD_DIR}/ptool/${platform}/." "$flash_dir/"
-
-        rm -f \
-            "$flash_dir"/rawprogram*_BLANK_GPT.xml \
-            "$flash_dir"/rawprogram*_WIPE_PARTITIONS.xml \
-            "$flash_dir"/wipe_rawprogram_PHY*.xml \
-            "$flash_dir"/gpt_empty*.bin \
-            "$flash_dir"/partitions* \
-            "$flash_dir"/disk_type 2>/dev/null || true
         _copy_boot() {
                 local _desc="$1" _url="$2" _filename="$3" _sha="$4"
                 local _noext="${_filename%.zip}"
