@@ -59,6 +59,35 @@
           "dest_name": "cdt_industrial_mezz_kit.bin"
         }
       ]
+    },
+    {
+      "name": "iq-9075-evk",
+      "platforms": ["iq-9075-evk/ufs"],
+      "dtb": "qcom/lemans-evk.dtb",
+      "boot_binaries": [
+        {
+          "description": "IQ-9075-EVK boot binaries",
+          "url": "https://softwarecenter.qualcomm.com/nexus/generic/product/chip/tech-package/QCS9100_bootbinaries.1.0/qcs9100_bootbinaries.1.0-test-device-public/00150/QCS9100_bootbinaries_00150.zip",
+          "filename": "qcs9100_bootbinaries_00150.zip",
+          "sha256": "52af8fa3460c937fe1853e6cc8f3f9fa1235c4bc0eeb1a51b572305cc82c63e7"
+        },
+        {
+          "description": "IQ-9075-EVK boot binaries (immutable)",
+          "url": "https://softwarecenter.qualcomm.com/nexus/generic/product/chip/tech-package/QCS9100_bootbinaries.1.0/qcs9100_bootbinaries.1.0-test-device-public/00150/QCS9100_bootbinaries_immutable_00150.zip",
+          "filename": "qcs9100_bootbinaries_immutable_00150.zip",
+          "sha256": "2f905f457a9583a183fde2858a0880fb3acc141d38a82ced8ebfd5cfc6a8e3ae"
+        }
+      ],
+      "cdts": [
+        {
+          "description": "IQ-9075-EVK CDT",
+          "url": "https://artifacts.codelinaro.org/artifactory/codelinaro-le/Qualcomm_Linux/QCS9100/cdt/rb8_core_kit.zip",
+          "filename": "qcs9100-rb8_core_kit.zip",
+          "sha256": "a252244f800d7c9e15883e12935af4113f9f2ecba6490e46cd9b943169f15bfa",
+          "board_file": "cdt_rb8_core_kit.bin",
+          "dest_name": "cdt.bin"
+        }
+      ]
     }
   ]
 }
