@@ -197,6 +197,7 @@
     <package name="audioreach-dkms-config"/>
     <package name="audioreach-pal"/>
     <package name="audioreach-pipewire-plugin"/>
+    <package name="pipewire-gstreamer"/>
 
     <!-- Camera -->
     <package name="camx-dkms"/>
