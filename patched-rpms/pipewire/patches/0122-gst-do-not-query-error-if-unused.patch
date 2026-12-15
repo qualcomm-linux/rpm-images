@@ -1,0 +1,125 @@
+From 5621173bcb645a2522460b975e85a19e29478837 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Barnab=C3=A1s=20P=C5=91cze?= <pobrn@protonmail.com>
+Date: Mon, 7 Dec 2026 12:37:27 +0100
+Subject: [PATCH 122/124] gst: do not query error if unused
+
+Pass `NULL` to `pw_stream_get_error()` if the error message won't be used.
+
+(cherry picked from commit 6db527717773cccb322dbff8c0a443cc8100b37a)
+
+Upstream-Status: Backport [https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/5621173bcb645a2522460b975e85a19e29478837]
+Signed-off-by: Saurav Kumar <sauravk@qti.qualcomm.com>
+---
+ src/gst/gstpipewiresink.c |  5 ++---
+ src/gst/gstpipewiresrc.c  | 14 +++++---------
+ 2 files changed, 7 insertions(+), 12 deletions(-)
+
+diff --git a/src/gst/gstpipewiresink.c b/src/gst/gstpipewiresink.c
+index 99235b118..055dc0ed8 100644
+--- a/src/gst/gstpipewiresink.c
++++ b/src/gst/gstpipewiresink.c
+@@ -997,7 +997,6 @@ gst_pipewire_sink_render (GstBaseSink * bsink, GstBuffer * buffer)
+ {
+   GstPipeWireSink *pwsink;
+   GstFlowReturn res = GST_FLOW_OK;
+-  const char *error = NULL;
+ 
+   pwsink = GST_PIPEWIRE_SINK (bsink);
+ 
+@@ -1026,7 +1025,7 @@ gst_pipewire_sink_render (GstBaseSink * bsink, GstBuffer * buffer)
+   }
+ 
+   pw_thread_loop_lock (pwsink->stream->core->loop);
+-  if (pw_stream_get_state (pwsink->stream->pwstream, &error) != PW_STREAM_STATE_STREAMING)
++  if (pw_stream_get_state (pwsink->stream->pwstream, NULL) != PW_STREAM_STATE_STREAMING)
+     goto done_unlock;
+ 
+   if (buffer->pool != GST_BUFFER_POOL_CAST (pwsink->stream->pool)) {
+@@ -1099,7 +1098,7 @@ gst_pipewire_sink_render (GstBaseSink * bsink, GstBuffer * buffer)
+       }
+ 
+       pw_thread_loop_lock (pwsink->stream->core->loop);
+-      if (pw_stream_get_state (pwsink->stream->pwstream, &error) != PW_STREAM_STATE_STREAMING) {
++      if (pw_stream_get_state (pwsink->stream->pwstream, NULL) != PW_STREAM_STATE_STREAMING) {
+         gst_buffer_unref (b);
+         goto done_unlock;
+       }
+diff --git a/src/gst/gstpipewiresrc.c b/src/gst/gstpipewiresrc.c
+index 5f374bc94..43b6fd117 100644
+--- a/src/gst/gstpipewiresrc.c
++++ b/src/gst/gstpipewiresrc.c
+@@ -1157,7 +1157,6 @@ static enum pw_stream_state
+ wait_started (GstPipeWireSrc *this)
+ {
+   enum pw_stream_state state, prev_state = PW_STREAM_STATE_UNCONNECTED;
+-  const char *error = NULL;
+   struct timespec abstime;
+   gboolean restart = FALSE;
+ 
+@@ -1175,7 +1174,7 @@ wait_started (GstPipeWireSrc *this)
+   }
+ 
+   while (TRUE) {
+-    state = pw_stream_get_state (this->stream->pwstream, &error);
++    state = pw_stream_get_state (this->stream->pwstream, NULL);
+ 
+     GST_DEBUG_OBJECT (this, "waiting for started signal, state now %s",
+         pw_stream_state_as_string (state));
+@@ -1215,14 +1214,13 @@ static enum pw_stream_state
+ wait_negotiated (GstPipeWireSrc *this)
+ {
+   enum pw_stream_state state;
+-  const char *error = NULL;
+   struct timespec abstime;
+ 
+   pw_thread_loop_get_time (this->stream->core->loop, &abstime,
+                   GST_PIPEWIRE_DEFAULT_TIMEOUT * SPA_NSEC_PER_SEC);
+ 
+   while (TRUE) {
+-    state = pw_stream_get_state (this->stream->pwstream, &error);
++    state = pw_stream_get_state (this->stream->pwstream, NULL);
+ 
+     GST_DEBUG_OBJECT (this, "waiting for NEGOTIATED, now %s", pw_stream_state_as_string (state));
+     if (state == PW_STREAM_STATE_ERROR)
+@@ -1254,7 +1252,6 @@ gst_pipewire_src_negotiate (GstBaseSrc * basesrc)
+   g_autoptr (GstCaps) peercaps = NULL;
+   g_autoptr (GPtrArray) possible = NULL;
+   gboolean result = FALSE;
+-  const char *error = NULL;
+   uint32_t target_id;
+ 
+   /* first see what is possible on our source pad */
+@@ -1311,11 +1308,11 @@ gst_pipewire_src_negotiate (GstBaseSrc * basesrc)
+   possible = gst_caps_to_format_all (possible_caps);
+ 
+   /* first disconnect */
+-  if (pw_stream_get_state(pwsrc->stream->pwstream, &error) != PW_STREAM_STATE_UNCONNECTED) {
++  if (pw_stream_get_state(pwsrc->stream->pwstream, NULL) != PW_STREAM_STATE_UNCONNECTED) {
+     GST_DEBUG_OBJECT (basesrc, "disconnect capture");
+     pw_stream_disconnect (pwsrc->stream->pwstream);
+     while (TRUE) {
+-      enum pw_stream_state state = pw_stream_get_state (pwsrc->stream->pwstream, &error);
++      enum pw_stream_state state = pw_stream_get_state (pwsrc->stream->pwstream, NULL);
+ 
+       GST_DEBUG_OBJECT (basesrc, "waiting for UNCONNECTED, now %s", pw_stream_state_as_string (state));
+       if (state == PW_STREAM_STATE_UNCONNECTED)
+@@ -1715,7 +1712,6 @@ static GstFlowReturn
+ gst_pipewire_src_create (GstPushSrc * psrc, GstBuffer ** buffer)
+ {
+   GstPipeWireSrc *pwsrc;
+-  const char *error = NULL;
+   GstBuffer *buf;
+   gboolean update_time = FALSE, timeout = FALSE;
+   GstCaps *caps = NULL;
+@@ -1739,7 +1735,7 @@ gst_pipewire_src_create (GstPushSrc * psrc, GstBuffer ** buffer)
+     if (pwsrc->stream == NULL)
+       goto streaming_error;
+ 
+-    state = pw_stream_get_state (pwsrc->stream->pwstream, &error);
++    state = pw_stream_get_state (pwsrc->stream->pwstream, NULL);
+     if (state == PW_STREAM_STATE_ERROR)
+       goto streaming_error;
+ 
+-- 
+2.34.1
+

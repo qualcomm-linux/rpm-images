@@ -1,0 +1,62 @@
+From 301da57f05d1d3246eb7f147609620753c707103 Mon Sep 17 00:00:00 2001
+From: Brad Smith <brad@comstyle.com>
+Date: Fri, 20 Nov 2026 00:25:06 -0500
+Subject: [PATCH 119/124] gst: pipewiresrc: put the PROP_PROVIDE_CLOCK cases in
+ braces
+
+A declaration right after a case label is only valid from C23. GCC
+before 11 rejects it with -std=gnu11, as on NetBSD 10:
+
+  error: a label can only be part of a statement and a declaration
+  is not a statement
+
+Give the two PROP_PROVIDE_CLOCK cases their own block.
+
+(cherry picked from commit 7f31f9b809fd593f958a801d8a9eacbfdf89baa3)
+
+Upstream-Status: Backport [https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/301da57f05d1d3246eb7f147609620753c707103]
+Signed-off-by: Saurav Kumar <sauravk@qti.qualcomm.com>
+---
+ src/gst/gstpipewiresrc.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/src/gst/gstpipewiresrc.c b/src/gst/gstpipewiresrc.c
+index 119c291c6..ef390468d 100644
+--- a/src/gst/gstpipewiresrc.c
++++ b/src/gst/gstpipewiresrc.c
+@@ -206,7 +206,7 @@ gst_pipewire_src_set_property (GObject * object, guint prop_id,
+       pwsrc->on_disconnect = g_value_get_enum (value);
+       break;
+ 
+-    case PROP_PROVIDE_CLOCK:
++    case PROP_PROVIDE_CLOCK: {
+       gboolean provide = g_value_get_boolean (value);
+       GST_OBJECT_LOCK (pwsrc);
+       if (provide)
+@@ -215,6 +215,7 @@ gst_pipewire_src_set_property (GObject * object, guint prop_id,
+         GST_OBJECT_FLAG_UNSET (pwsrc, GST_ELEMENT_FLAG_PROVIDE_CLOCK);
+       GST_OBJECT_UNLOCK (pwsrc);
+       break;
++    }
+ 
+     case PROP_SYNC:
+       pwsrc->sync = g_value_get_boolean (value);
+@@ -293,13 +294,14 @@ gst_pipewire_src_get_property (GObject * object, guint prop_id,
+       g_value_set_enum (value, pwsrc->on_disconnect);
+       break;
+ 
+-    case PROP_PROVIDE_CLOCK:
++    case PROP_PROVIDE_CLOCK: {
+       gboolean result;
+       GST_OBJECT_LOCK (pwsrc);
+       result = GST_OBJECT_FLAG_IS_SET (pwsrc, GST_ELEMENT_FLAG_PROVIDE_CLOCK);
+       GST_OBJECT_UNLOCK (pwsrc);
+       g_value_set_boolean (value, result);
+       break;
++    }
+ 
+     case PROP_SYNC:
+       g_value_set_boolean (value, !!pwsrc->sync);
+-- 
+2.34.1
+

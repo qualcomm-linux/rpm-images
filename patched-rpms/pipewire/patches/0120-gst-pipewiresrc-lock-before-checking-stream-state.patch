@@ -1,0 +1,47 @@
+From a48c63d45377bcda1c3efd2a8d9d3cbeedb990f3 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Barnab=C3=A1s=20P=C5=91cze?= <pobrn@protonmail.com>
+Date: Fri, 20 Nov 2026 20:21:24 +0100
+Subject: [PATCH 120/124] gst: pipewiresrc: lock before checking stream state
+
+Negotiation runs in gstreamer threads, so the stream should not be accessed
+without holding the associated loop's lock.
+
+(cherry picked from commit 4a74c2692395eb9ac312031de3ea4d5b15c4ec1d)
+
+Upstream-Status: Backport [https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/a48c63d45377bcda1c3efd2a8d9d3cbeedb990f3]
+Signed-off-by: Saurav Kumar <sauravk@qti.qualcomm.com>
+---
+ src/gst/gstpipewiresrc.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/gst/gstpipewiresrc.c b/src/gst/gstpipewiresrc.c
+index ef390468d..555245adf 100644
+--- a/src/gst/gstpipewiresrc.c
++++ b/src/gst/gstpipewiresrc.c
+@@ -1281,6 +1281,7 @@ gst_pipewire_src_negotiate (GstBaseSrc * basesrc)
+ 
+   GST_DEBUG_OBJECT (basesrc, "have common caps (sanitized): %" GST_PTR_FORMAT, possible_caps);
+ 
++  pw_thread_loop_lock (pwsrc->stream->core->loop);
+   if (pw_stream_get_state(pwsrc->stream->pwstream, NULL) == PW_STREAM_STATE_STREAMING) {
+     g_autoptr (GstCaps) current_caps = NULL;
+     g_autoptr (GstCaps) preferred_new_caps = NULL;
+@@ -1296,6 +1297,7 @@ gst_pipewire_src_negotiate (GstBaseSrc * basesrc)
+       GST_DEBUG_OBJECT (pwsrc,
+                         "Stream running and new caps equal current ones. "
+                         "Skipping renegotiation.");
++      pw_thread_loop_unlock (pwsrc->stream->core->loop);
+       goto no_nego_needed;
+     }
+   }
+@@ -1304,7 +1306,6 @@ gst_pipewire_src_negotiate (GstBaseSrc * basesrc)
+   possible = gst_caps_to_format_all (possible_caps);
+ 
+   /* first disconnect */
+-  pw_thread_loop_lock (pwsrc->stream->core->loop);
+   if (pw_stream_get_state(pwsrc->stream->pwstream, &error) != PW_STREAM_STATE_UNCONNECTED) {
+     GST_DEBUG_OBJECT (basesrc, "disconnect capture");
+     pw_stream_disconnect (pwsrc->stream->pwstream);
+-- 
+2.34.1
+

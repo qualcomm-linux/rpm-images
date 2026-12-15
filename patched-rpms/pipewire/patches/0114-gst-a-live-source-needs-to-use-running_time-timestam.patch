@@ -1,0 +1,62 @@
+From 00e40582d60d989f500e712441fdd8f8c5e0fbed Mon Sep 17 00:00:00 2001
+From: Wim Taymans <wtaymans@redhat.com>
+Date: Tue, 10 Nov 2026 10:31:44 +0100
+Subject: [PATCH 114/124] gst: a live source needs to use running_time
+ timestamps
+
+We get the running time of the pipeline by taking the clock time and then
+subtracting the base_time. The clock time of the gstreamer pipeline is
+generated based on the ticks in order to better align with the number of
+samples that were produced.
+
+For the buffers, we take the MONOTONIC time of the cycle when we get the
+buffer in the PipeWire pw_stream.
+
+We need to subtract the upstream delay from this to get the real capture
+time of the buffer.
+
+Because we calculate the clock time based on the number of ticks and we
+get the buffer time in MONOTONIC, we need to translate the buffer
+MONOTONIC time back to ticks.
+
+We then finally also need to subtract the base_time to get the buffer
+running_time.
+
+See #5579
+
+(cherry picked from commit ba6ba7d67091bfcc870e4cb5be0cf2d9459b3a3d)
+
+Upstream-Status: Backport [https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/00e40582d60d989f500e712441fdd8f8c5e0fbed]
+Signed-off-by: Saurav Kumar <sauravk@qti.qualcomm.com>
+---
+ src/gst/gstpipewiresrc.c | 14 ++++++++++----
+ 1 file changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/src/gst/gstpipewiresrc.c b/src/gst/gstpipewiresrc.c
+index f4c40c68f..0c7f3d1f4 100644
+--- a/src/gst/gstpipewiresrc.c
++++ b/src/gst/gstpipewiresrc.c
+@@ -852,10 +852,16 @@ static GstBuffer *dequeue_buffer(GstPipeWireSrc *pwsrc)
+     }
+     GST_BUFFER_OFFSET (buf) = h->seq;
+   } else {
+-    /* We cannot reuse pwsrc->min_latency here because time.delay can be negative.
+-     * PTS/DTS needs to be shifted forward when delay is negative. */
+-    GST_BUFFER_PTS (buf) = b->time - pwsrc->delay_ns;
+-    GST_BUFFER_DTS (buf) = b->time - pwsrc->delay_ns;
++    guint64 delay, pts;
++    pts = gst_util_uint64_scale (time.ticks, GST_SECOND * time.rate.num, time.rate.denom);
++    delay = time.now - b->time;
++    delay += gst_element_get_base_time(GST_ELEMENT_CAST(pwsrc));
++    delay += pwsrc->delay_ns;
++
++    pts = pts > delay ? pts - delay : 0;
++
++    GST_BUFFER_PTS (buf) = pts;
++    GST_BUFFER_DTS (buf) = pts;
+   }
+ 
+   if (pwsrc->media_type == SPA_MEDIA_TYPE_video) {
+-- 
+2.34.1
+

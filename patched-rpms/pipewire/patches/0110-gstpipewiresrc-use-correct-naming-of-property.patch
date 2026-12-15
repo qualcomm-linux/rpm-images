@@ -1,0 +1,36 @@
+From 436822a0d067534780cf93b8a1ee7d25109f059a Mon Sep 17 00:00:00 2001
+From: Mersad Jelacic <mersad@axis.com>
+Date: Wed, 14 Oct 2026 13:14:11 +0200
+Subject: [PATCH 110/124] gstpipewiresrc: use correct naming of property
+
+Catched by viorel cernateanu:
+
+With GLib 2.90.0, c7eeb450 makes gst-inspect-1.0 pipewiresrc fail (exit 255).
+The new "dont_reconnect" property uses G_PARAM_STATIC_STRINGS, triggering
+the canonical-n ame assertion and a plugin-scanner segfault. Please change
+the property name to "dont-reconnect".
+
+(cherry picked from commit d25265653e4eb95d507f970cc2f602e05521e7c1)
+
+Upstream-Status: Backport [https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/436822a0d067534780cf93b8a1ee7d25109f059a]
+Signed-off-by: Saurav Kumar <sauravk@qti.qualcomm.com>
+---
+ src/gst/gstpipewiresrc.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/gst/gstpipewiresrc.c b/src/gst/gstpipewiresrc.c
+index 40b69a930..fee4d5f3a 100644
+--- a/src/gst/gstpipewiresrc.c
++++ b/src/gst/gstpipewiresrc.c
+@@ -467,7 +467,7 @@ gst_pipewire_src_class_init (GstPipeWireSrcClass * klass)
+ 
+   g_object_class_install_property (gobject_class,
+                                    PROP_DONT_RECONNECT,
+-                                   g_param_spec_boolean ("dont_reconnect",
++                                   g_param_spec_boolean ("dont-reconnect",
+                                                          "Don't reconnect",
+                                                          "Don't reconnect if the target disappears",
+                                                          DEFAULT_DONT_RECONNECT,
+-- 
+2.34.1
+

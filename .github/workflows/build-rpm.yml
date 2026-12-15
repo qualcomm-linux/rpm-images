@@ -93,6 +93,63 @@ jobs:
           chown -R "${WORKSPACE_OWNER}" "${EFS_BUILD_DIR}" || true
 
 
+  patched-rpms:
+    name: Phase 1 - Patched distro RPMs
+    if: github.repository_owner == 'qualcomm-linux'
+    runs-on: [self-hosted, platform-prd-u2404-arm64-large-od-ephem]
+    outputs:
+      manifest_sha256: ${{ steps.stage.outputs.manifest_sha256 }}
+    container:
+      image: ghcr.io/qualcomm-linux/rpm-builder:centos10
+      options: --user 0:0
+      # only expose this project's directory, not the whole shared mount
+      volumes:
+        - /efs/qli/rpm-images:/efs/qli/rpm-images
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Record workspace owner
+        run: |
+          set -euo pipefail
+          owner="$(stat -c '%u:%g' "$GITHUB_WORKSPACE")"
+          echo "Workspace owner: ${owner}"
+          echo "WORKSPACE_OWNER=${owner}" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Rebuild patched distro RPMs
+        run: |
+          set -euo pipefail
+          scripts/build_patched_rpms.sh --out patched-out/rpms --srpm-out patched-out/srpms
+
+      - name: Stage patched RPMs to EFS
+        id: stage
+        run: |
+          set -euo pipefail
+          out=patched-out
+          dest="${EFS_BUILD_DIR}/patched"
+          (cd "${out}" && find . -type f ! -name SHA256SUMS -print0 | sort -z \
+            | xargs -0 sha256sum > SHA256SUMS)
+          cat "${out}/SHA256SUMS"
+          echo "manifest_sha256=$(sha256sum "${out}/SHA256SUMS" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          # start clean in case this is a full re-run of the same run_id
+          rm -rf "${dest}"
+          mkdir -p "$(dirname "${dest}")"
+          cp -a "${out}" "${dest}"
+          # perhaps help NFS sync
+          sync
+
+      - name: Hand workspace and EFS artifacts back to runner user
+        if: always()
+        run: |
+          set -euo pipefail
+          chown -R "${WORKSPACE_OWNER}" "$GITHUB_WORKSPACE" || true
+          chown -R "${WORKSPACE_OWNER}" "${EFS_BUILD_DIR}" || true
+
   publish-kernel-rpms:
     name: Publish kernel RPMs to S3
     if: github.repository_owner == 'qualcomm-linux'
@@ -143,10 +200,58 @@ jobs:
           echo "[${kernel_url}](${kernel_url})" >> $GITHUB_STEP_SUMMARY
 
 
+  publish-patched-rpms:
+    name: Publish patched RPMs to S3
+    if: github.repository_owner == 'qualcomm-linux'
+    needs: patched-rpms
+    runs-on: [self-hosted, platform-prd-u2404-arm64-large-od-ephem]
+    steps:
+      - name: Fetch patched RPMs from EFS
+        env:
+          MANIFEST_SHA256: ${{ needs.patched-rpms.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          rm -rf patched && cp -a "${EFS_BUILD_DIR}/patched" patched
+          echo "${MANIFEST_SHA256}  patched/SHA256SUMS" | sha256sum -c -
+          if [ -n "$(find patched ! -type f ! -type d -print -quit)" ]; then
+            echo "Non-regular entry in patched" >&2
+            exit 1
+          fi
+          diff -u <(cut -d' ' -f3- patched/SHA256SUMS | LC_ALL=C sort) \
+                  <(cd patched && find . -type f ! -path ./SHA256SUMS | LC_ALL=C sort) \
+            || { echo "Files in patched don't match its manifest" >&2; exit 1; }
+          (cd patched && sha256sum -c SHA256SUMS)
+
+      - name: Stage patched RPMs for publishing
+        run: |
+          set -euo pipefail
+          mkdir -p patched-rpms-out
+          shopt -s nullglob
+          cp -av patched/rpms/*.rpm patched/srpms/*.src.rpm patched-rpms-out/
+          (cd patched-rpms-out && sha256sum $(find . -maxdepth 1 -type f) | tee sha256sums.txt)
+
+      - name: Publish patched RPMs (S3)
+        uses: qualcomm-linux/upload-private-artifact-action@4940e9327cd7386acdb908b61c714c079b7d754b # aws-v4
+        id: upload_patched_s3
+        with:
+          path: patched-rpms-out
+          s3_bucket: qli-prd-platform-gh-artifacts
+          destination: ${{ github.repository_owner }}/${{ github.event.repository.name }}/${{ env.BUILD_ID }}/patched-rpms/
+          fileserver_url: ${{ env.FILESERVER_URL }}
+
+      - name: Print patched RPM download URL
+        env:
+          patched_url: ${{ steps.upload_patched_s3.outputs.url }}
+        run: |
+          echo "Patched RPMs URL: ${patched_url}"
+          echo "## Patched RPMs URL" >> $GITHUB_STEP_SUMMARY
+          echo "[${patched_url}](${patched_url})" >> $GITHUB_STEP_SUMMARY
+
+
   build-and-flash:
     name: Phase 2 - Images, extract & flash packages (${{ matrix.image_family }})
     if: github.repository_owner == 'qualcomm-linux'
-    needs: [kernel-rpm]
+    needs: [kernel-rpm, patched-rpms]
     runs-on: [self-hosted, platform-prd-u2404-arm64-large-od-ephem]
     # one output per matrix leg: each leg sets only its own key, so the
     # values don't overwrite each other when the matrix outputs are merged
@@ -195,6 +300,32 @@ jobs:
           set -euo pipefail
           mkdir -p packages
           cp -av kernel/rpms/*.rpm packages/
+
+      - name: Fetch patched RPMs from EFS
+        env:
+          MANIFEST_SHA256: ${{ needs.patched-rpms.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          rm -rf patched && cp -a "${EFS_BUILD_DIR}/patched" patched
+          echo "${MANIFEST_SHA256}  patched/SHA256SUMS" | sha256sum -c -
+          # reject links and other non-regular entries, and any file that
+          # isn't in the manifest: sha256sum -c only checks the listed ones
+          if [ -n "$(find patched ! -type f ! -type d -print -quit)" ]; then
+            echo "Non-regular entry in patched" >&2
+            exit 1
+          fi
+          diff -u <(cut -d' ' -f3- patched/SHA256SUMS | LC_ALL=C sort) \
+                  <(cd patched && find . -type f ! -path ./SHA256SUMS | LC_ALL=C sort) \
+            || { echo "Files in patched don't match its manifest" >&2; exit 1; }
+          (cd patched && sha256sum -c SHA256SUMS)
+
+      - name: Stage patched RPMs
+        run: |
+          set -euo pipefail
+          mkdir -p packages
+          shopt -s nullglob
+          rpms=(patched/rpms/*.rpm)
+          (( ${#rpms[@]} == 0 )) || cp -av "${rpms[@]}" packages/
 
       - name: Stage kernel vmlinux ELF
         run: |
@@ -444,7 +575,7 @@ jobs:
   cleanup-efs:
     name: Clean up EFS build folder
     if: github.repository_owner == 'qualcomm-linux'
-    needs: [publish-kernel-rpms, publish-artifacts]
+    needs: [publish-kernel-rpms, publish-patched-rpms, publish-artifacts]
     runs-on: [self-hosted, platform-prd-u2404-arm64-large-od-ephem]
     steps:
       - name: Remove EFS build folder

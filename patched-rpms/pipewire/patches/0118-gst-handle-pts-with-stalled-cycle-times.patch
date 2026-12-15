@@ -1,0 +1,55 @@
+From c1dd02be0b4062a28831ba144e943e3c052394ba Mon Sep 17 00:00:00 2001
+From: Wim Taymans <wtaymans@redhat.com>
+Date: Tue, 10 Nov 2026 17:29:58 +0100
+Subject: [PATCH 118/124] gst: handle pts with stalled cycle times
+
+If the PTS we receive is smaller that the cycle we are in now, we can
+count this as a delay.
+
+If however the PTS is larger than the cycle time, something is weird,
+either the cycle time stalled or we have some data in the future. In
+this case, advance the number of ticks to catch up.
+
+This works around the case where gnome-shell does not update the cycle times
+when it is a driver.
+
+Before this patch, it sortof managed to do the same thing, the PTS was
+just the ever increasing MONOTONIC time and the clock counted MONOTONIC
+nanoseconds since the last stalled cycle tick and time.
+
+(cherry picked from commit a1b8c09b671d6a735987229e8c18aaca5d32e7d0)
+
+Upstream-Status: Backport [https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/c1dd02be0b4062a28831ba144e943e3c052394ba]
+Signed-off-by: Saurav Kumar <sauravk@qti.qualcomm.com>
+---
+ src/gst/gstpipewiresrc.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/src/gst/gstpipewiresrc.c b/src/gst/gstpipewiresrc.c
+index 270cbb704..119c291c6 100644
+--- a/src/gst/gstpipewiresrc.c
++++ b/src/gst/gstpipewiresrc.c
+@@ -877,13 +877,18 @@ static GstBuffer *dequeue_buffer(GstPipeWireSrc *pwsrc)
+     /* with the header we get the real PTS MONOTONIC time when the
+      * buffer was captured */
+     GST_LOG_OBJECT (pwsrc, "pts %" G_GUINT64_FORMAT ", dts_offset %" G_GUINT64_FORMAT, h->pts, h->dts_offset);
+-    delay += time.now - h->pts;
++    pts = h->pts;
+   } else {
+     /* without a header, we need to guess based on the graph cycle and
+      * the upstream delay. */
+-    delay += time.now - b->time;
++    pts = b->time;
+     delay += pwsrc->delay_ns;
+   }
++  if ((guint64)time.now > pts)
++    delay += time.now - pts;
++  else
++    ticks += pts - time.now;
++
+   dts_offset = h ? h->dts_offset : 0;
+   pts = ticks > delay ? ticks - delay : 0;
+   if (pts + dts_offset > 0)
+-- 
+2.34.1
+

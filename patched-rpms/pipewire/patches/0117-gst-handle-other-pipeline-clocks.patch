@@ -1,0 +1,43 @@
+From 90300e79fe133a151da72571afea7b3bdd879957 Mon Sep 17 00:00:00 2001
+From: Wim Taymans <wtaymans@redhat.com>
+Date: Tue, 10 Nov 2026 14:42:03 +0100
+Subject: [PATCH 117/124] gst: handle other pipeline clocks
+
+When our clock is not selected as the pipeline clock, take a snapshot of
+the pipeline clock and our monotonic clock. Take the clock as the base
+and subtract the delay.
+
+See #5579
+
+(cherry picked from commit 1c1466553b3430e809994f09ee0a1f0fc6a2634c)
+
+Upstream-Status: Backport [https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/90300e79fe133a151da72571afea7b3bdd879957]
+Signed-off-by: Saurav Kumar <sauravk@qti.qualcomm.com>
+---
+ src/gst/gstpipewiresrc.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/src/gst/gstpipewiresrc.c b/src/gst/gstpipewiresrc.c
+index a22e67235..270cbb704 100644
+--- a/src/gst/gstpipewiresrc.c
++++ b/src/gst/gstpipewiresrc.c
+@@ -862,8 +862,14 @@ static GstBuffer *dequeue_buffer(GstPipeWireSrc *pwsrc)
+   pwsrc->n_outstanding++;
+   pts = dts = GST_CLOCK_TIME_NONE;
+ 
+-  /* our clock is in ticks */
+-  ticks = gst_util_uint64_scale (time.ticks, GST_SECOND * time.rate.num, time.rate.denom);
++  if (GST_ELEMENT_CLOCK(pwsrc) != pwsrc->stream->clock) {
++	  /* snapshot pipeline clock and our MONOTONIC time */
++	  ticks = gst_element_get_current_clock_time(GST_ELEMENT_CAST(pwsrc));
++	  time.now = pw_stream_get_nsec(pwsrc->stream->pwstream);
++  } else {
++	  /* our clock is in ticks */
++	  ticks = gst_util_uint64_scale (time.ticks, GST_SECOND * time.rate.num, time.rate.denom);
++  }
+   delay = gst_element_get_base_time(GST_ELEMENT_CAST(pwsrc));
+ 
+   h = data->header;
+-- 
+2.34.1
+

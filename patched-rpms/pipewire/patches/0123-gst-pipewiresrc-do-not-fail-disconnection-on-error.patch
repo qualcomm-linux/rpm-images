@@ -1,0 +1,34 @@
+From 946798da379aad13c9327347743b29337cf14428 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Barnab=C3=A1s=20P=C5=91cze?= <pobrn@protonmail.com>
+Date: Mon, 7 Dec 2026 12:55:15 +0100
+Subject: [PATCH 123/124] gst: pipewiresrc: do not fail disconnection on error
+
+If the stream state is ever ERROR after calling `pw_stream_disconnect()` and
+while waiting for the UNCONNECTED state, ignore it because disconnection will
+effectively reset the state of the stream, so any previous errors should not
+matter.
+
+(cherry picked from commit bc7d3d13373128d3ad3629eba658b0f3cc45d31c)
+
+Upstream-Status: Backport [https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/946798da379aad13c9327347743b29337cf14428]
+Signed-off-by: Saurav Kumar <sauravk@qti.qualcomm.com>
+---
+ src/gst/gstpipewiresrc.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/gst/gstpipewiresrc.c b/src/gst/gstpipewiresrc.c
+index 43b6fd117..792080008 100644
+--- a/src/gst/gstpipewiresrc.c
++++ b/src/gst/gstpipewiresrc.c
+@@ -1318,7 +1318,7 @@ gst_pipewire_src_negotiate (GstBaseSrc * basesrc)
+       if (state == PW_STREAM_STATE_UNCONNECTED)
+         break;
+ 
+-      if (state == PW_STREAM_STATE_ERROR || pwsrc->flushing)
++      if (pwsrc->flushing)
+         goto connect_error;
+ 
+       pw_thread_loop_wait (pwsrc->stream->core->loop);
+-- 
+2.34.1
+

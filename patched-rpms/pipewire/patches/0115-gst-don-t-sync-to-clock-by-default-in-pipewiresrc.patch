@@ -1,0 +1,111 @@
+From 519bfb1d25e24726870f65dbdee713aeec58ab48 Mon Sep 17 00:00:00 2001
+From: Wim Taymans <wtaymans@redhat.com>
+Date: Tue, 10 Nov 2026 11:17:44 +0100
+Subject: [PATCH 115/124] gst: don't sync to clock by default in pipewiresrc
+
+We are a live source by default and we don't need to sync our timestamps
+to the clock (again). The sync option is mostly used by pseudo-live
+sources, like fakesrc.
+
+Add a sync option just in case this is something you want to enable
+anyway.
+
+(cherry picked from commit 8837678ba97f58bc76cbf39d8ebe60f5f50f5d56)
+
+Upstream-Status: Backport [https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/519bfb1d25e24726870f65dbdee713aeec58ab48]
+Signed-off-by: Saurav Kumar <sauravk@qti.qualcomm.com>
+---
+ src/gst/gstpipewiresrc.c | 22 +++++++++++++++++++++-
+ src/gst/gstpipewiresrc.h |  1 +
+ 2 files changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/src/gst/gstpipewiresrc.c b/src/gst/gstpipewiresrc.c
+index 0c7f3d1f4..e2bb5478b 100644
+--- a/src/gst/gstpipewiresrc.c
++++ b/src/gst/gstpipewiresrc.c
+@@ -51,6 +51,7 @@ GST_DEBUG_CATEGORY_STATIC (pipewire_src_debug);
+ #define DEFAULT_USE_BUFFERPOOL  USE_BUFFERPOOL_AUTO
+ #define DEFAULT_ON_DISCONNECT   GST_PIPEWIRE_SRC_ON_DISCONNECT_NONE
+ #define DEFAULT_PROVIDE_CLOCK   TRUE
++#define DEFAULT_SYNC            FALSE
+ 
+ enum
+ {
+@@ -71,6 +72,7 @@ enum
+   PROP_USE_BUFFERPOOL,
+   PROP_ON_DISCONNECT,
+   PROP_PROVIDE_CLOCK,
++  PROP_SYNC,
+ };
+ 
+ GType
+@@ -214,6 +216,10 @@ gst_pipewire_src_set_property (GObject * object, guint prop_id,
+       GST_OBJECT_UNLOCK (pwsrc);
+       break;
+ 
++    case PROP_SYNC:
++      pwsrc->sync = g_value_get_boolean (value);
++      break;
++
+     default:
+       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+       break;
+@@ -295,6 +301,10 @@ gst_pipewire_src_get_property (GObject * object, guint prop_id,
+       g_value_set_boolean (value, result);
+       break;
+ 
++    case PROP_SYNC:
++      g_value_set_boolean (value, !!pwsrc->sync);
++      break;
++
+     default:
+       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+       break;
+@@ -502,6 +512,15 @@ gst_pipewire_src_class_init (GstPipeWireSrcClass * klass)
+                                                          G_PARAM_READWRITE |
+                                                          G_PARAM_STATIC_STRINGS));
+ 
++  g_object_class_install_property (gobject_class,
++                                   PROP_SYNC,
++                                   g_param_spec_boolean ("sync",
++                                                         "Sync",
++                                                         "Sync to the clock",
++                                                         DEFAULT_SYNC,
++                                                         G_PARAM_READWRITE |
++                                                         G_PARAM_STATIC_STRINGS));
++
+   gstelement_class->provide_clock = gst_pipewire_src_provide_clock;
+   gstelement_class->change_state = gst_pipewire_src_change_state;
+   gstelement_class->send_event = gst_pipewire_src_send_event;
+@@ -555,6 +574,7 @@ gst_pipewire_src_init (GstPipeWireSrc * src)
+   src->n_buffers = 0;
+   src->flushing_on_remove_buffer = FALSE;
+   src->on_disconnect = DEFAULT_ON_DISCONNECT;
++  src->sync = DEFAULT_SYNC;
+ 
+   src->transform_value = UINT32_MAX;
+ }
+@@ -1644,7 +1664,7 @@ gst_pipewire_src_get_times (GstBaseSrc * basesrc, GstBuffer * buffer,
+   GstPipeWireSrc *pwsrc = GST_PIPEWIRE_SRC (basesrc);
+ 
+   /* for live sources, sync on the timestamp of the buffer */
+-  if (gst_base_src_is_live (basesrc)) {
++  if (pwsrc->sync) {
+     GstClockTime timestamp = GST_BUFFER_PTS (buffer);
+ 
+     if (GST_CLOCK_TIME_IS_VALID (timestamp)) {
+diff --git a/src/gst/gstpipewiresrc.h b/src/gst/gstpipewiresrc.h
+index a4b116ee9..ba1c13cc3 100644
+--- a/src/gst/gstpipewiresrc.h
++++ b/src/gst/gstpipewiresrc.h
+@@ -64,6 +64,7 @@ struct _GstPipeWireSrc {
+   gint keepalive_time;
+   gboolean autoconnect;
+   gboolean dont_reconnect;
++  gboolean sync;
+ 
+   GstCaps *caps;
+   GstCaps *possible_caps;
+-- 
+2.34.1
+

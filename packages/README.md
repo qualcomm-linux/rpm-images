@@ -12,6 +12,12 @@ cp linux/rpmbuild/RPMS/aarch64/kernel-*.rpm packages/
 make flash
 ```
 
+## Patched distro RPMs
+
+`scripts/build_patched_rpms.sh` rebuilds the distro packages under
+`patched-rpms/` with their downstream patches and writes the RPMs here.
+See `patched-rpms/README.md`.
+
 ## Cleanup
 
 To remove the generated `repodata/` index (e.g. after swapping in new RPMs):

@@ -1,0 +1,119 @@
+From 942c42e58dddace6fb32dcaefd128ab60b645290 Mon Sep 17 00:00:00 2001
+From: Sangchul Lee <sc11.lee@samsung.com>
+Date: Mon, 7 Dec 2026 02:11:44 +0900
+Subject: [PATCH 121/124] pipewiresrc: fix audio duration when client rate
+ differs from graph rate
+
+time.rate is the graph rate, and time.size can differ from the number
+of frames in the dequeued buffer.
+
+Use the rate and bytes per frame of the negotiated caps and the buffer
+size instead. Leave the duration as GST_CLOCK_TIME_NONE for non-raw
+audio formats.
+
+(cherry picked from commit 63b6d3abb949d918f74f4e730d0f23259b41ed1b)
+
+Upstream-Status: Backport [https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/942c42e58dddace6fb32dcaefd128ab60b645290]
+Signed-off-by: Saurav Kumar <sauravk@qti.qualcomm.com>
+---
+ src/gst/gstpipewiresrc.c | 32 ++++++++++++++++++++------------
+ src/gst/gstpipewiresrc.h |  2 ++
+ 2 files changed, 22 insertions(+), 12 deletions(-)
+
+diff --git a/src/gst/gstpipewiresrc.c b/src/gst/gstpipewiresrc.c
+index 555245adf..5f374bc94 100644
+--- a/src/gst/gstpipewiresrc.c
++++ b/src/gst/gstpipewiresrc.c
+@@ -796,6 +796,7 @@ static GstBuffer *dequeue_buffer(GstPipeWireSrc *pwsrc)
+   struct pw_time time;
+   gboolean use_pool;
+   guint i;
++  gsize buf_size;
+   guint64 pts, dts, ticks, delay;
+   gint64 dts_offset;
+ 
+@@ -900,16 +901,6 @@ static GstBuffer *dequeue_buffer(GstPipeWireSrc *pwsrc)
+   GST_BUFFER_PTS (buf) = pts;
+   GST_BUFFER_DTS (buf) = dts;
+ 
+-  if (pwsrc->media_type == SPA_MEDIA_TYPE_video) {
+-    if (pwsrc->video_info.fps_n) {
+-      GST_BUFFER_DURATION (buf) = gst_util_uint64_scale (GST_SECOND,
+-          pwsrc->video_info.fps_d, pwsrc->video_info.fps_n);
+-    }
+-  } else {
+-    GST_BUFFER_DURATION (buf) = gst_util_uint64_scale (GST_SECOND,
+-        time.size * time.rate.num, time.rate.denom);
+-  }
+-
+   crop = data->crop;
+   if (crop && spa_meta_region_is_valid(crop)) {
+     GstVideoCropMeta *meta = gst_buffer_add_video_crop_meta(buf);
+@@ -1020,11 +1011,25 @@ static GstBuffer *dequeue_buffer(GstPipeWireSrc *pwsrc)
+     pwsrc->buf_to_release = data->buf;
+   }
+ 
+-  if (gst_buffer_get_size(buf) == 0)
++  buf_size = gst_buffer_get_size (buf);
++  if (buf_size == 0)
+   {
+     GST_ERROR_OBJECT(pwsrc, "Buffer is empty, dropping this");
+     gst_buffer_unref(buf);
+-    buf = NULL;
++    return NULL;
++  }
++
++  if (pwsrc->media_type == SPA_MEDIA_TYPE_video) {
++    if (pwsrc->video_info.fps_n) {
++      GST_BUFFER_DURATION (buf) = gst_util_uint64_scale (GST_SECOND,
++          pwsrc->video_info.fps_d, pwsrc->video_info.fps_n);
++    }
++  } else if (pwsrc->media_type == SPA_MEDIA_TYPE_audio) {
++    if (GST_AUDIO_INFO_IS_VALID (&pwsrc->audio_info)) {
++      GST_BUFFER_DURATION (buf) = GST_FRAMES_TO_CLOCK_TIME (
++          buf_size / GST_AUDIO_INFO_BPF (&pwsrc->audio_info),
++          GST_AUDIO_INFO_RATE (&pwsrc->audio_info));
++    }
+   }
+ 
+   return buf;
+@@ -1440,6 +1445,8 @@ handle_format_change (GstPipeWireSrc *pwsrc,
+   g_autoptr (GstCaps) pw_peer_caps = NULL;
+ 
+   g_clear_pointer (&pwsrc->caps, gst_caps_unref);
++  gst_audio_info_init (&pwsrc->audio_info);
++
+   if (param == NULL) {
+     GST_DEBUG_OBJECT (pwsrc, "clear format");
+     pwsrc->negotiated = FALSE;
+@@ -1522,6 +1529,7 @@ handle_format_change (GstPipeWireSrc *pwsrc,
+         pwsrc->use_bufferpool = USE_BUFFERPOOL_NO;
+ 
+       pwsrc->media_type = SPA_MEDIA_TYPE_audio;
++      gst_audio_info_from_caps (&pwsrc->audio_info, pwsrc->caps);
+     }
+   } else {
+     pwsrc->negotiated = FALSE;
+diff --git a/src/gst/gstpipewiresrc.h b/src/gst/gstpipewiresrc.h
+index ba1c13cc3..c8d516df2 100644
+--- a/src/gst/gstpipewiresrc.h
++++ b/src/gst/gstpipewiresrc.h
+@@ -12,6 +12,7 @@
+ #include <gst/gst.h>
+ #include <gst/base/gstpushsrc.h>
+ 
++#include <gst/audio/audio.h>
+ #include <gst/video/video.h>
+ 
+ #include <pipewire/pipewire.h>
+@@ -71,6 +72,7 @@ struct _GstPipeWireSrc {
+ 
+   enum spa_media_type media_type;
+   gboolean is_rawvideo;
++  GstAudioInfo audio_info;
+   GstVideoInfo video_info;
+ #ifdef HAVE_GSTREAMER_DMA_DRM
+   GstVideoInfoDmaDrm drm_info;
+-- 
+2.34.1
+

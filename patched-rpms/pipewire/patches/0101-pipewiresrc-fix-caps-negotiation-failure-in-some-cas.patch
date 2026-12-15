@@ -1,0 +1,55 @@
+From 3df582c9c63a9d07d5b062256996b64134906467 Mon Sep 17 00:00:00 2001
+From: Elliot Chen <elliot.chen@nxp.com>
+Date: Sat, 27 Jun 2026 10:37:33 +0900
+Subject: [PATCH 101/124] pipewiresrc: fix caps negotiation failure in some
+ cases when changing state from playing to paused
+
+basesrc will do caps negotiation if pad is reconfigured. Should check and
+wait if caps negotiation is currently in progress before corking the stream.
+
+Return true when flushing to avoid caps negotiation failure.
+
+(cherry picked from commit 7ee2416bdd2b1f25240c063a05e1b7fea011f4dd)
+
+Upstream-Status: Backport [https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/3df582c9c63a9d07d5b062256996b64134906467]
+Signed-off-by: Saurav Kumar <sauravk@qti.qualcomm.com>
+---
+ src/gst/gstpipewiresrc.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/src/gst/gstpipewiresrc.c b/src/gst/gstpipewiresrc.c
+index 9918a631a..757c92d9b 100644
+--- a/src/gst/gstpipewiresrc.c
++++ b/src/gst/gstpipewiresrc.c
+@@ -1240,6 +1240,14 @@ gst_pipewire_src_negotiate (GstBaseSrc * basesrc)
+ 
+   result = gst_pipewire_src_stream_start (pwsrc);
+ 
++  /* Return true when flushing to avoid caps negotiation failure */
++  pw_thread_loop_lock (pwsrc->stream->core->loop);
++  if (pwsrc->flushing) {
++    GST_DEBUG_OBJECT (pwsrc, "is flushing");
++    result = TRUE;
++  }
++  pw_thread_loop_unlock (pwsrc->stream->core->loop);
++
+   return result;
+ 
+ no_nego_needed:
+@@ -1797,6 +1805,13 @@ gst_pipewire_src_change_state (GstElement * element, GstStateChange transition)
+       /* stop recording ASAP by corking */
+       GST_DEBUG_OBJECT (this, "in-activating stream");
+       pw_thread_loop_lock (this->stream->core->loop);
++      /* Wait if caps negotiation is currently in progress
++       * to prevent caps negotiation failure which can cause
++       * error in basesrc.
++       */
++      if (wait_negotiated(this) == PW_STREAM_STATE_ERROR) {
++        GST_DEBUG_OBJECT (this, "stream state error");
++      }
+       pw_stream_set_active (this->stream->pwstream, false);
+       pw_thread_loop_unlock (this->stream->core->loop);
+       break;
+-- 
+2.34.1
+
