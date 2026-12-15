@@ -192,7 +192,9 @@
     <package name="adwaita-sans-fonts"/>
 
     <!-- Audio -->
+    <package name="audioreach-conf"/>
     <package name="audioreach-dkms"/>
+    <package name="audioreach-dkms-config"/>
     <package name="audioreach-pal"/>
     <package name="audioreach-pipewire-plugin"/>
 
