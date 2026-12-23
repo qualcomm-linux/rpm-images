@@ -5,8 +5,8 @@
     "repository": "qualcomm-linux/rpm-images"
     },
   "defaults": {
-    "qcom_ptool_url": "https://github.com/qualcomm-linux/qcom-ptool/archive/1a78031c22dde47cf80193c0745e6352e6a74b7b.tar.gz",
-    "qcom_ptool_sha256": "29d1455d0ed1aea19b030115107a830d1e024c3ee761d5f4468c4b50335d15b8",
+    "qcom_ptool_url": "https://github.com/qualcomm-linux/qcom-ptool/archive/c2f5ef4da8213ee91c0fe938ad42775b8b555644.tar.gz",
+    "qcom_ptool_sha256": "59d80635fdf47a124356182e3ff19ed5d8529eb50046733d97d97e1fdf23f348",
     "qcom_dtb_metadata_url": "https://github.com/qualcomm-linux/qcom-dtb-metadata.git",
     "qcom_dtb_metadata_commit": "5b42a7a9d001a4d326e12caa4b6a73acbba0358e",
     "vfat_min_kib": 4096,
