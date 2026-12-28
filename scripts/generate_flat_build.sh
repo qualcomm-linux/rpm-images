@@ -40,7 +40,7 @@ DTB handling:
   --dtbs-tar=<path/to/dtbs.tar.gz>  default: "$PWD/linux/build/out/dtbs.tar.gz"
   --use-fit-image=(true|false)      default: from JSON
                                      true  = generate FIT multi-DTB image via build-dtb-image.sh
-                                             (falls back to single-DTB on failure)
+                                             (fails if FIT generation fails)
                                      false = single-DTB mode: extract per-board DTB from dtbs.tar.gz
                                              and pack into a VFAT image
   --kvm-config=(true|false)         default: from JSON
@@ -264,9 +264,6 @@ for ((idx=0; idx<board_count; idx++)); do
         platforms=$(jq -r ".boards[$idx].platforms | if type == \"array\" then join(\" \") else . end" "$BOARDS_JSON")
         dtb=$(jq -r ".boards[$idx].dtb" "$BOARDS_JSON")
         soc_id=$(jq -r ".boards[$idx].soc_id // empty" "$BOARDS_JSON")
-        if [[ "$USE_FIT_IMAGE" == "true" ]]; then
-                [[ "$soc_id" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo "ERROR: Board '$name' has missing or invalid 'soc_id'" >&2; exit 3; }
-        fi
         # Validate required fields
 
         [[ "$name" == "null" || -z "$name" ]] && { echo "ERROR: Board at index $idx missing 'name'" >&2; exit 3; }
@@ -335,8 +332,14 @@ verify_sha256() {
 # Download url to out, reusing a cached copy only if it matches sha. A cached
 # copy that doesn't match (e.g. after a checksum update in boards_config.json)
 # is downloaded again; a download that doesn't match is removed, not cached.
+declare -A DOWNLOAD_SOURCES=()
 fetch_verified() {
         local url="$1" out="$2" sha="$3"
+        if [[ -n "${DOWNLOAD_SOURCES[$out]:-}" && "${DOWNLOAD_SOURCES[$out]}" != "$url|$sha" ]]; then
+                echo "ERROR: Conflicting downloads use the same filename: $out" >&2
+                exit 3
+        fi
+        DOWNLOAD_SOURCES[$out]="$url|$sha"
 
         if [[ -z "$sha" || "$sha" == "null" ]]; then
                 if [[ "$ALLOW_MISSING_SHA" != "true" ]]; then
@@ -668,6 +671,10 @@ validate_targets_exist() {
                         unknown=1
                 fi
         done < "$targets_file"
+        if [[ ! -s "$targets_file" ]]; then
+                echo "ERROR: --target-boards selected no boards" >&2
+                exit 12
+        fi
         if (( unknown )); then
                 echo "Hint: known boards are:" >&2
                 for ((i=0; i<BOARD_COUNT; i++)); do echo "  - ${BOARD_NAME[i]}" >&2; done
@@ -717,13 +724,12 @@ for ((i=0; i<BOARD_COUNT; i++)); do
                         fetch_verified "$_url" "$DOWNLOADDIR/$_filename" "$_sha"
                 }
                 for_each_boot "$i" _dl_boot
+                _dl_cdt() {
+                        local _desc="$1" _url="$2" _filename="$3" _sha="$4" _board_file="$5" _dest="$6"
+                        fetch_verified "$_url" "$DOWNLOADDIR/$_filename" "$_sha"
+                }
+                for_each_cdt "$i" _dl_cdt
         fi
-
-        _dl_cdt() {
-                local _desc="$1" _url="$2" _filename="$3" _sha="$4" _board_file="$5" _dest="$6"
-                fetch_verified "$_url" "$DOWNLOADDIR/$_filename" "$_sha"
-        }
-        for_each_cdt "$i" _dl_cdt
 done
 
 DTBS_FILE="${BUILD_DIR}/dtbs.txt"; : >"$DTBS_FILE"
@@ -737,58 +743,63 @@ fi
 # 1. Unpack qcom/ DTBs from dtbs.tar.gz into a staging directory
 # 2. Run build-dtb-image.sh for each selected SoC
 # 3. Use the resulting per-SoC FAT image as DTB_BIN_SRC for each board
-# Runs only when USE_FIT_IMAGE=true (default). On any failure, DTB_BIN_SRC is
-# left empty and the per-board loop falls back to single-DTB mode.
+# FIT generation must succeed when USE_FIT_IMAGE=true.
 DTB_BIN_SRC=""
-declare -A FIT_GENERATED=()
 if [[ "$USE_FIT_IMAGE" == "true" ]]; then
-    echo "[*] Attempting FIT multi-DTB image generation from $(basename "$DTBS_TAR") ..."
-    _fit_ok=false
-    if QCOM_DTB_METADATA_SCRIPT_DIR="$(ensure_qcom_dtb_metadata)"; then
+        QCOM_DTB_METADATA_SCRIPT_DIR="$(ensure_qcom_dtb_metadata)" || {
+                echo "ERROR: Could not fetch qcom-dtb-metadata" >&2
+                exit 7
+        }
         DTB_STAGING="${BUILD_DIR}/dtbs_fit_staging"
         mkdir -p "$DTB_STAGING"
-        # Unpack only the qcom/ subtree.
-        # Entries may be prefixed with "./" (kiwi/rpm-images layout) or bare
-        # "qcom/" (some other tarballs). Try the ./ form first, then bare.
         if ! tar -C "$DTB_STAGING" -xzf "$DTBS_TAR" ./qcom 2>/dev/null; then
-            tar -C "$DTB_STAGING" -xzf "$DTBS_TAR" qcom 2>/dev/null || true
+                tar -C "$DTB_STAGING" -xzf "$DTBS_TAR" qcom
         fi
-        if [[ ! -d "$DTB_STAGING/qcom" ]]; then
-            echo "WARNING: No qcom/ subtree found in $(basename "$DTBS_TAR"); skipping FIT generation" >&2
-        else
-            for ((i=0; i<BOARD_COUNT; i++)); do
+        [[ -d "$DTB_STAGING/qcom" ]] || {
+                echo "ERROR: No qcom/ subtree in $DTBS_TAR" >&2
+                exit 7
+        }
+
+        declare -A FIT_GENERATED=()
+        for ((i=0; i<BOARD_COUNT; i++)); do
                 name="${BOARD_NAME[i]}"
                 grep -Fxq "$name" "$TARGETS_FILE" || continue
                 soc="${BOARD_SOC_ID[i]}"
+                [[ "$soc" =~ ^[a-zA-Z0-9_-]+$ ]] || {
+                        echo "ERROR: Board '$name' has missing or invalid 'soc_id'" >&2
+                        exit 3
+                }
                 [[ -z "${FIT_GENERATED[$soc]:-}" ]] || continue
+
+                for ((j=0; j<BOARD_COUNT; j++)); do
+                        [[ "${BOARD_SOC_ID[j]}" == "$soc" ]] || continue
+                        grep -Fxq "${BOARD_NAME[j]}" "$TARGETS_FILE" || continue
+                        [[ -f "$DTB_STAGING/${BOARD_DTB[j]}" ]] || {
+                                echo "ERROR: Missing DTB '${BOARD_DTB[j]}' for ${BOARD_NAME[j]}" >&2
+                                exit 7
+                        }
+                done
 
                 DTB_MULTIDTB_BIN="${ARTIFACTDIR}/dtb-multidtb-${soc}.bin"
                 rm -f "$DTB_MULTIDTB_BIN"
-
-                if bash "$QCOM_DTB_METADATA_SCRIPT_DIR/build-dtb-image.sh" \
-                    --dtb-src "$DTB_STAGING/qcom" \
-                    --soc "$soc" \
-                    --prune \
-                    --size "$(( (VFAT_MIN_KIB + 1023) / 1024 ))" \
-                    --out "$DTB_MULTIDTB_BIN"; then
-                    if [[ -f "$DTB_MULTIDTB_BIN" ]]; then
-                        echo "[✓] FIT multi-DTB image generated: $DTB_MULTIDTB_BIN"
-                        FIT_GENERATED[$soc]=1
-                        _fit_ok=true
-                    else
-                        echo "WARNING: build-dtb-image.sh succeeded but $DTB_MULTIDTB_BIN was not created" >&2
-                    fi
-                else
-                    echo "WARNING: build-dtb-image.sh failed for SoC $soc; will fall back to single-DTB mode" >&2
-                fi
-            done
-        fi
-    else
-        echo "WARNING: Could not fetch qcom-dtb-metadata; will fall back to single-DTB mode" >&2
-    fi
-    [[ "$_fit_ok" == "true" ]] || echo "[!] FIT generation failed — falling back to single-DTB mode"
+                bash "$QCOM_DTB_METADATA_SCRIPT_DIR/build-dtb-image.sh" \
+                        --dtb-src "$DTB_STAGING/qcom" \
+                        --soc "$soc" \
+                        --prune \
+                        --size "$(( (VFAT_MIN_KIB + 1023) / 1024 ))" \
+                        --out "$DTB_MULTIDTB_BIN" || {
+                        echo "ERROR: FIT generation failed for SoC $soc" >&2
+                        exit 7
+                }
+                [[ -s "$DTB_MULTIDTB_BIN" ]] || {
+                        echo "ERROR: FIT image missing for SoC $soc" >&2
+                        exit 7
+                }
+                FIT_GENERATED[$soc]=1
+                echo "[FIT] Generated $DTB_MULTIDTB_BIN"
+        done
 else
-    echo "[*] USE_FIT_IMAGE=false — using single-DTB mode"
+        echo "[*] USE_FIT_IMAGE=false - using single-DTB mode"
 fi
 
 # Helper to create one or more DTB VFAT images
@@ -868,11 +879,13 @@ declare -A BOARD_RESULT BOARD_REASON
 declare -A PLAT_RESULT PLAT_REASON   # key: "board/platform"
 
 for ((i=0; i<BOARD_COUNT; i++)); do
+        name="${BOARD_NAME[i]}"
+        grep -Fxq "$name" "$TARGETS_FILE" || continue
         _unpack_cdt() {
                 local _desc="$1" _url="$2" _filename="$3" _sha="$4" _board_file="$5" _dest="$6"
                 local _noext="${_filename%.zip}"
                 if [[ -f "$DOWNLOADDIR/$_filename" ]]; then
-                        unpack_zip_smart "$DOWNLOADDIR/$_filename" "${BUILD_DIR}/cdt_${_noext}"
+                        unpack_zip_smart "$DOWNLOADDIR/$_filename" "${BUILD_DIR}/${name}_cdt_${_noext}"
                 fi
         }
         for_each_cdt "$i" _unpack_cdt
@@ -917,7 +930,7 @@ for ((i=0; i<BOARD_COUNT; i++)); do
 DTB_BIN_SRC=""
 if [[ "$USE_FIT_IMAGE" == "true" ]]; then
     DTB_MULTIDTB_BIN="${ARTIFACTDIR}/dtb-multidtb-${BOARD_SOC_ID[i]}.bin"
-    if [[ -s "$DTB_MULTIDTB_BIN" ]]; then
+    if [[ -n "${FIT_GENERATED[${BOARD_SOC_ID[i]}]:-}" && -s "$DTB_MULTIDTB_BIN" ]]; then
         DTB_BIN_SRC="$DTB_MULTIDTB_BIN"
     fi
 fi
@@ -980,20 +993,20 @@ fi
                 copy_boot_binaries_filtered "${BUILD_DIR}/${name}_boot_${_noext}" "$flash_dir"
         }
         for_each_boot "$i" _copy_boot
-        select_xbl_config_for_flash "$flash_dir" "$name" || true
+          select_xbl_config_for_flash "$flash_dir" "$name"
 
                 _copy_cdt() {
                         local _desc="$1" _url="$2" _filename="$3" _sha="$4" _board_file="$5" _dest="$6"
                         local _noext="${_filename%.zip}"
                         local _cdt_src=""
-                        if [[ -f "${BUILD_DIR}/cdt_${_noext}/${_board_file}" ]]; then
-                                _cdt_src="${BUILD_DIR}/cdt_${_noext}/${_board_file}"
-                        elif [[ -f "${BUILD_DIR}/cdt_${_noext}/$(basename "$_board_file")" ]]; then
-                                _cdt_src="${BUILD_DIR}/cdt_${_noext}/$(basename "$_board_file")"
+                        if [[ -f "${BUILD_DIR}/${name}_cdt_${_noext}/${_board_file}" ]]; then
+                                _cdt_src="${BUILD_DIR}/${name}_cdt_${_noext}/${_board_file}"
+                        elif [[ -f "${BUILD_DIR}/${name}_cdt_${_noext}/$(basename "$_board_file")" ]]; then
+                                _cdt_src="${BUILD_DIR}/${name}_cdt_${_noext}/$(basename "$_board_file")"
                         fi
                         if [[ -z "$_cdt_src" ]]; then
-                                dbg "Skipping CDT '${_desc}' for ${name} (not found): ${_board_file}"
-                                return 0
+                          echo "ERROR: CDT '${_desc}' for ${name} not found: ${_board_file}" >&2
+                          return 1
                         fi
                         cp --preserve=mode,timestamps -v "$_cdt_src" "$flash_dir/${_dest}"
                 }
@@ -1016,7 +1029,7 @@ fi
         #   FIT mode  (DTB_BIN_SRC set): per-SoC FAT image
         #     containing qclinux_fit.img (filename hardcoded in UEFI firmware).
         #     Copy it as dtb.bin and create named .vfat aliases.
-        #   Single-DTB fallback (DTB_BIN_SRC empty): extract the per-board .dtb from
+        #   Single-DTB mode (DTB_BIN_SRC empty): extract the per-board .dtb from
         #     dtbs.tar.gz and pack it into a VFAT image as combined-dtb.dtb.
         # ---------------------------------------------------------------------
         if [[ -n "$DTB_BIN_SRC" ]]; then
@@ -1024,11 +1037,12 @@ fi
             cp --preserve=mode,timestamps -f "$DTB_BIN_SRC" "$flash_dir/dtb.bin"
             create_fit_dtb_vfat_artifacts "$DTB_BIN_SRC" "$flash_dir" "$name" >/dev/null
         else
-            echo "[single-DTB] Using single-DTB fallback for $name/$platform (dtb: $dtb)"
+            echo "[single-DTB] Using single-DTB mode for $name/$platform (dtb: $dtb)"
             resolved_dtb="$(resolve_dtb_path "$dtb" "$DTBS_FILE" || true)"
             if [[ -z "$resolved_dtb" ]]; then
                 echo "WARNING: DTB '$dtb' not found in $(basename "$DTBS_TAR"); skipping DTB artifacts for $name/$platform" >&2
                 suggest_dtb_candidates "$dtb" "$DTBS_FILE"
+                exit 7
             else
                 single_dtb_vfat="${flash_dir}/dtb.bin"
                 rm -f "$single_dtb_vfat"

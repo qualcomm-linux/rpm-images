@@ -156,7 +156,7 @@ def generate(args):
     disk_type, spec = specs[0]
 
     # Same layout as qcom-ptool build: <config-dir>/<storage-id>/
-    config_dir = Path(args.build_dir) / "ptool" / args.platform
+    config_dir = Path(args.build_dir) / "ptool" / args.board / args.platform
     storage_dir = config_dir / disk_type
     if config_dir.exists():
         shutil.rmtree(config_dir)
