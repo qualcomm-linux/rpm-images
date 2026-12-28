@@ -389,13 +389,13 @@ ensure_qcom_ptool() {
         mkdir -p "$dest"
         local cur_sha
         cur_sha="$(sha256sum "$QCOM_PTOOL_TARBALL" | awk '{print $1}')"
-        if [[ -f "$sha_file" ]] && [[ "$(cat "$sha_file")" == "$cur_sha" ]] && [[ -f "$dest/qcom_ptool/gen_partition.py" ]]; then
+        if [[ -f "$sha_file" ]] && [[ "$(cat "$sha_file")" == "$cur_sha" ]] && [[ -f "$dest/qcom_ptool/cli.py" ]] && [[ -f "$dest/qcom_ptool/build.py" ]] && [[ -f "$dest/pyproject.toml" ]]; then
                 echo "$dest" # cache valid, reuse
                 return 0
         fi
         rm -rf "$dest"; mkdir -p "$dest"
         tar -xzf "$QCOM_PTOOL_TARBALL" --strip-components=1 -C "$dest"
-        [[ -f "$dest/qcom_ptool/gen_partition.py" ]] || { echo "qcom-ptool unpack failed (gen_partition.py missing)" >&2; exit 3; }
+        [[ -f "$dest/qcom_ptool/cli.py" && -f "$dest/qcom_ptool/build.py" && -f "$dest/pyproject.toml" ]] || { echo "qcom-ptool unpack failed (required files missing)" >&2; exit 3; }
         echo "$cur_sha" > "$sha_file"
         echo "$dest"  # ONLY return value on stdout
 }
