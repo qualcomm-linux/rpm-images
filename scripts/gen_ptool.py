@@ -5,9 +5,9 @@
 
 A qcom-ptool platform file (platforms/<board>.yaml) lists the flashable
 configurations of a board, one per flavor, each named by its ``name`` or
-the platform file's name. This builds the selected configuration's
-partitions.xml, GPT and flashing artifacts and contents.xml, all from the
-same resolved configuration, and copies them into the flash directory.
+the platform file's name. This builds the selected configuration's GPT
+and flashing artifacts and contents.xml from the same resolved
+configuration, and copies them into the flash directory.
 
 On success the only line on stdout is ``<storage-type>|<flash-dir>``;
 everything else goes to stderr.
@@ -16,9 +16,7 @@ everything else goes to stderr.
 import argparse
 import contextlib
 import io
-import os
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -28,7 +26,6 @@ UNWANTED = (
     "rawprogram*_WIPE_PARTITIONS.xml",
     "wipe_rawprogram_PHY*.xml",
     "gpt_empty*.bin",
-    "partitions*",
 )
 
 
@@ -88,18 +85,18 @@ def tool_output(verbose):
         raise
 
 
-def run_ptool(ptool_dir, storage_dir, verbose):
-    env = os.environ.copy()
-    env["PYTHONPATH"] = os.pathsep.join(
-        filter(None, [str(ptool_dir), env.get("PYTHONPATH")]))
-    result = subprocess.run(
-        [sys.executable, "-m", "qcom_ptool.ptool", "-x", "partitions.xml"],
-        cwd=storage_dir, env=env, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, text=True, check=False)
-    if verbose or result.returncode:
-        sys.stderr.write(result.stdout)
-    if result.returncode:
-        raise LayoutError(f"qcom-ptool ptool failed in {storage_dir}", 5)
+def run_ptool(build, config, output_dir, mapping, verbose):
+    """Build only the selected configuration, as ``build -b -f`` would.
+
+    Building the whole platform file would also build (and could fail on)
+    the board's other configurations.
+    """
+    with tool_output(verbose):
+        failed = build([("", config)], str(output_dir), mapping,
+                       verbose=verbose)
+        if failed:
+            raise LayoutError(
+                f"qcom-ptool build failed for '{config['name']}'", 5)
 
 
 def storage_ids(config):
@@ -134,10 +131,8 @@ def generate(args):
             f"missing qcom-ptool platform definition: {platform_file}", 4)
 
     sys.path.insert(0, str(ptool_dir))
-    from qcom_ptool.board import config_to_specs, resolve_platform
-    from qcom_ptool.gen_contents import generate_configuration
-    from qcom_ptool.gen_partition import generate_partition_xml
-
+    from qcom_ptool.board import resolve_platform
+    from qcom_ptool.build import build
     try:
         configs = resolve_platform(str(platform_file))
     except Exception as exc:
@@ -147,42 +142,44 @@ def generate(args):
     if args.verbose:
         print(f"[ptool:{args.platform}] image map: {mapping or '<none>'}",
               file=sys.stderr)
-
-    specs = config_to_specs(config, image_map=mapping)
-    if len(specs) != 1:
+    storages = storage_ids(config)
+    if len(storages) != 1:
         raise LayoutError(
-            f"configuration '{args.platform}' flashes {len(specs)} storages; "
+            f"configuration '{args.platform}' flashes {len(storages)} storages; "
             "only single-storage configurations are supported", 5)
-    disk_type, spec = specs[0]
+    disk_type = storages[0]
 
-    # Same layout as qcom-ptool build: <config-dir>/<storage-id>/
-    config_dir = Path(args.build_dir) / "ptool" / args.platform
+    # A single configuration builds into <config-dir>/<storage-id>/.
+    config_dir = Path(args.build_dir).resolve() / "ptool" / args.platform
     storage_dir = config_dir / disk_type
     if config_dir.exists():
         shutil.rmtree(config_dir)
-    storage_dir.mkdir(parents=True)
+    config_dir.mkdir(parents=True)
+    run_ptool(build, config, config_dir, mapping, args.verbose)
 
-    with tool_output(args.verbose):
-        generate_partition_xml(spec["disk"], spec["partitions"],
-                               str(storage_dir / "partitions.xml"))
-    run_ptool(ptool_dir, storage_dir, args.verbose)
-
+    if not storage_dir.is_dir():
+        raise LayoutError(f"missing generated storage directory: {storage_dir}", 5)
     if not list(storage_dir.glob("rawprogram*.xml")):
         raise LayoutError(
             f"no rawprogram XML generated for {args.platform}", 5)
     if not list(storage_dir.glob("patch*.xml")):
         raise LayoutError(f"no patch XML generated for {args.platform}", 5)
 
-    with tool_output(args.verbose):
-        contents = generate_configuration(config, str(config_dir), "")
-    if not contents or not Path(contents).is_file():
-        raise LayoutError(f"no contents.xml generated for {args.platform}", 5)
-    if Path(contents).parent != storage_dir:
+    contents = storage_dir / "contents.xml"
+    if not contents.is_file():
+        if not config.get("contents"):
+            raise LayoutError(
+                f"no contents.xml generated for {args.platform}: "
+                "the configuration has no contents metadata", 5)
+        found = sorted(config_dir.rglob("contents.xml"))
+        if not found:
+            raise LayoutError(
+                f"no contents.xml generated for {args.platform}", 5)
         # 'location: /' puts it beside the storage dirs, with paths that
         # would not resolve from inside the flash directory.
         raise LayoutError(
             f"contents.xml of {args.platform} is not in its storage "
-            f"directory ({contents}); unsupported", 5)
+            f"directory ({found[0]}); unsupported", 5)
 
     flash_dir = (Path(args.artifact_dir)
                  / f"{args.flash_prefix}flash_{config['name']}_{disk_type}")
