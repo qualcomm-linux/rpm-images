@@ -93,16 +93,18 @@
     <source path="https://dl.fedoraproject.org/pub/epel/10/Everything/aarch64/"/>
   </repository>
 
+  <!-- CentOS Stream 10 latest production compose: newer than the public -->
+  <!-- mirror, which only syncs after a compose has been released.       -->
   <repository type="rpm-md" alias="centos-stream10-baseos" imageinclude="true">
-    <source path="https://mirror.stream.centos.org/10-stream/BaseOS/aarch64/os/"/>
+    <source path="https://composes.stream.centos.org/stream-10/production/latest-CentOS-Stream/compose/BaseOS/aarch64/os/"/>
   </repository>
 
   <repository type="rpm-md" alias="centos-stream10-appstream" imageinclude="true">
-    <source path="https://mirror.stream.centos.org/10-stream/AppStream/aarch64/os/"/>
+    <source path="https://composes.stream.centos.org/stream-10/production/latest-CentOS-Stream/compose/AppStream/aarch64/os/"/>
   </repository>
 
   <repository type="rpm-md" alias="centos-stream10-crb" imageinclude="true">
-    <source path="https://mirror.stream.centos.org/10-stream/CRB/aarch64/os/"/>
+    <source path="https://composes.stream.centos.org/stream-10/production/latest-CentOS-Stream/compose/CRB/aarch64/os/"/>
   </repository>
 
   <!-- Bootstrap packages installed first to set up the chroot -->
